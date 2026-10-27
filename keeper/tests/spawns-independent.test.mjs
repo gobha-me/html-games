@@ -6,6 +6,7 @@ import {
   NIGHT_PASSES,
   SPAWN,
   planSpawns,
+  planMystery,
   planHazards,
   bearingTo,
   createState,
@@ -137,7 +138,8 @@ function assertTrawler(trawler) {
 }
 
 function checkSeed(seed) {
-  const state = createState(seed);
+  const state = createState(seed, { mystery: false });
+  assert.deepEqual(createState(seed).schedule, planMystery(seed));
   assert.ok(Array.isArray(state.schedule));
   assert.ok(Array.isArray(state.ships));
   const trawler = state.schedule[0];
@@ -242,7 +244,8 @@ test('edge seeds are accepted and deterministic, including -0', () => {
   assert.deepEqual(planSpawns(-0), planSpawns(0));
   assert.deepEqual(createState(-0), createState(0));
   assert.deepEqual(createState(), createState(108));
-  assert.deepEqual(createState().schedule.slice(1), planSpawns(108));
+  assert.deepEqual(createState().schedule, planMystery(108));
+  assert.deepEqual(createState(108, { mystery: false }).schedule.slice(1), planSpawns(108));
 });
 
 test('planning is deterministic across intervening calls', () => {
@@ -261,16 +264,16 @@ test('many seeds honour spawn bounds, fairness, validation, and schedule wiring'
 test('a planned ship is underway at its spawnTime and absent earlier', () => {
   for (let seed = 0; seed < 1; seed++) {
     const plan = planSpawns(seed);
-    const initial = createState(seed);
+    const initial = createState(seed, { mystery: false });
     const liveIds = initial.ships.map((ship) => ship.id);
     assert.equal(new Set(liveIds).size, liveIds.length);
     for (const entry of plan) {
       assert.equal(findShip(initial, entry.id), undefined, `seed ${seed} ${entry.id} present at start`);
       const before = entry.spawnTime - 1;
       assert.ok(before >= 0);
-      const early = step(createState(seed), unwarned(), before);
+      const early = step(createState(seed, { mystery: false }), unwarned(), before);
       assert.equal(findShip(early, entry.id), undefined, `seed ${seed} ${entry.id} present at ${before}`);
-      const at = step(createState(seed), unwarned(), entry.spawnTime);
+      const at = step(createState(seed, { mystery: false }), unwarned(), entry.spawnTime);
       const ship = findShip(at, entry.id);
       assert.ok(ship, `seed ${seed} ${entry.id} missing at spawn`);
       assert.equal(ship.id, entry.id);

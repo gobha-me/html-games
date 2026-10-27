@@ -10,7 +10,7 @@ import {
   fogAt,
   fogReach,
   planHazards,
-  planSpawns,
+  planMystery,
   createState,
   step,
   summary,
@@ -180,7 +180,7 @@ test('three-phase traffic arc shapes early/mid clear coasters and late threateni
 
   for (let seed = 0; seed < 40; seed += 1) {
     for (const night of [1, 3, 5]) {
-      const fullSchedule = createState(seed, { night }).schedule;
+      const fullSchedule = createState(seed, { night, mystery: false }).schedule;
       for (const ship of fullSchedule.slice(1)) {
         if (ship.spawnTime <= TRAFFIC.lateAfter) {
           assert.equal(ship.threatening, false, `seed ${seed} night ${night}: no extra threats at/before ${TRAFFIC.lateAfter}`);
@@ -197,11 +197,13 @@ test('three-phase traffic arc shapes early/mid clear coasters and late threateni
           }
         }
       }
-      for (const entry of fullSchedule) {
-        const overlappingThreats = fullSchedule.filter(
-          (other) => other.spawnTime <= entry.spawnTime && other.exitTime >= entry.spawnTime && other.threatening,
-        );
-        assert.ok(overlappingThreats.length <= TRAFFIC.maxThreats);
+      for (const schedule of [fullSchedule, createState(seed, { night }).schedule]) {
+        for (const entry of schedule) {
+          const overlappingThreats = schedule.filter(
+            (other) => other.spawnTime <= entry.spawnTime && other.exitTime >= entry.spawnTime && other.threatening,
+          );
+          assert.ok(overlappingThreats.length <= TRAFFIC.maxThreats);
+        }
       }
     }
   }
@@ -218,7 +220,7 @@ test('createState initializes nightParams, run, settings, and fog for nights 1..
       fogReach: fogReach(0.16),
       phase0: 285,
     });
-    assert.deepEqual(state.run, { mornings: [] });
+    assert.deepEqual(state.run, { id: 'standalone', attempt: 0, mornings: [], encounters: [] });
     assert.deepEqual(state.settings, { incomingWpm: 8 });
     assert.equal(state.fog, FOG_CURVES[night - 1].start);
   }
@@ -417,20 +419,24 @@ test('five-night progression via nextNight and same-night retry via restartNight
   assert.equal(retried.trust, 1);
   assert.deepEqual(retried.blasts, []);
   assert.deepEqual(retried.run.mornings, priorMornings);
+  assert.equal(retried.run.attempt, 1);
   assert.deepEqual(retried.hazards, planHazards(108, { night: 3 }));
-  assert.deepEqual(retried.schedule.slice(1), planSpawns(108, { night: 3 }));
+  assert.deepEqual(retried.schedule, planMystery(108, { night: 3 }));
   assert.equal(summary(retried).cumulativeWrecks, 2);
   assert.equal(summary(retried).relieved, false);
 });
 
 test('serializeSave and parseSave round-trip complex mid-watch and dawn states and preserve next-step equality', () => {
   assert.equal(SAVE_KEY, 'keeper.save.v1');
-  assert.equal(SAVE_VERSION, 1);
+  assert.equal(SAVE_VERSION, 2);
   assert.equal(MAX_SAVE_BYTES, 1_000_000);
 
   let live = createState(108, { night: 2 });
   live.run.mornings = [
     { night: 1, safe: 5, wrecked: 1, unseen: 2, lost: 0, logged: 1, cumulativeWrecks: 1, relieved: false },
+  ];
+  live.run.encounters = [
+    { night: 1, attempt: 0, launchSeen: false, launchWrecked: false, distressSeen: false, distressAnswered: false, crateSeen: false, choice: null },
   ];
   live.settings.incomingWpm = 5;
   const distressApproach = specialtyApproach({
@@ -483,6 +489,9 @@ test('parseSave and serializeSave reject corrupt, oversized, prototype-polluted,
   valid.run.mornings = [
     { night: 1, safe: 3, wrecked: 1, unseen: 2, lost: 0, logged: 0, cumulativeWrecks: 1, relieved: false },
   ];
+  valid.run.encounters = [
+    { night: 1, attempt: 0, launchSeen: false, launchWrecked: false, distressSeen: false, distressAnswered: false, crateSeen: false, choice: null },
+  ];
   const baseObj = () => JSON.parse(serializeSave(valid));
 
   for (const badRaw of [null, undefined, 123, true, {}, [], '', '{bad json', 'null', '[]', '123', '"str"']) {
@@ -492,11 +501,11 @@ test('parseSave and serializeSave reject corrupt, oversized, prototype-polluted,
   assert.equal(parseSave(new String(validRaw)), null);
   assert.equal(parseSave(validRaw + ' '.repeat(MAX_SAVE_BYTES - validRaw.length + 1)), null);
 
-  assert.equal(parseSave(JSON.stringify({ version: 2, state: baseObj().state })), null);
-  assert.equal(parseSave(JSON.stringify({ version: 1 })), null);
-  assert.equal(parseSave(JSON.stringify({ version: 1, state: baseObj().state, extra: 1 })), null);
-  assert.equal(parseSave(JSON.stringify({ version: 1, state: null })), null);
-  assert.equal(parseSave(JSON.stringify({ version: 1, state: [] })), null);
+  assert.equal(parseSave(JSON.stringify({ version: 3, state: baseObj().state })), null);
+  assert.equal(parseSave(JSON.stringify({ version: 2 })), null);
+  assert.equal(parseSave(JSON.stringify({ version: 2, state: baseObj().state, extra: 1 })), null);
+  assert.equal(parseSave(JSON.stringify({ version: 2, state: null })), null);
+  assert.equal(parseSave(JSON.stringify({ version: 2, state: [] })), null);
 
   const withTrawler = baseObj();
   withTrawler.state.trawler = withTrawler.state.ships[0];
@@ -556,7 +565,7 @@ test('parseSave and serializeSave reject corrupt, oversized, prototype-polluted,
   assertAccepted((s) => { s.hornIgnoredUntil = 0; }, 'hornIgnoredUntil = 0');
   assertAccepted((s) => { s.hornIgnoredUntil = NIGHT_SECONDS + 30; }, 'hornIgnoredUntil = max');
   assertAccepted((s) => { s.settings.incomingWpm = 5; }, 'incomingWpm = 5');
-  assertAccepted((s) => { s.run.mornings = []; }, 'empty mornings allowed on night 2');
+  assertAccepted((s) => { s.run.mornings = []; s.run.encounters = []; }, 'empty mornings/encounters allowed on night 2');
   assertAccepted((s) => {
     s.run.mornings[0].safe = 100;
     s.run.mornings[0].lost = 100;
@@ -958,7 +967,7 @@ async function bootMain({
     ['record-status', 'p'], ['dawn-save-status', 'p'], ['next-night', 'button'], ['restart', 'button'], ['new-run', 'button'],
     ['log-panel', 'dialog'], ['log-title', 'h2'], ['log-guidance', 'p'], ['log-form', 'form'],
     ['log-stamp', 'p'], ['log-what', 'select'], ['log-empty', 'p'], ['log-note', 'select'],
-    ['add-log-entry', 'button'], ['log-status', 'p'], ['log-no-entries', 'p'], ['log-entries', 'ol'], ['close-log', 'button'],
+    ['add-log-entry', 'button'], ['log-status', 'p'], ['log-no-entries', 'p'], ['log-entries', 'ol'], ['previous-pages', 'ol'], ['close-log', 'button'],
     ['watch-controls', 'aside'], ['watch-controls-list', 'ul'],
     ['morse-reference', 'aside'], ['morse-alphabet', 'div'],
     ['controls-hint', 'p'], ['help', 'button'], ['mute', 'button'],
@@ -1167,10 +1176,10 @@ test('main.js: save/resume lifecycle, 1s checkpoint throttling, mid-keying prese
   resumeBoot.keydown('KeyL');
   assert.equal(resumeBoot.keeper.mode, 'log');
   assert.match(resumeBoot.elements.get('log-stamp').textContent, /^Night 1 · 00:00 · /);
-  resumeBoot.elements.get('log-note').value = 'running dark';
+  resumeBoot.elements.get('log-note').value = 'no name visible';
   resumeBoot.elements.get('log-form').dispatchEvent({ type: 'submit', preventDefault() {} });
   assert.equal(resumeBoot.elements.get('log-entries').children.length, 1);
-  assert.match(resumeBoot.elements.get('log-entries').children[0].textContent, /running dark/);
+  assert.match(resumeBoot.elements.get('log-entries').children[0].textContent, /no name visible/);
   resumeBoot.keydown('Escape');
   assert.equal(resumeBoot.keeper.mode, 'play');
 
@@ -1213,6 +1222,9 @@ test('main.js: save/resume lifecycle, 1s checkpoint throttling, mid-keying prese
   night2NearDawn.run.mornings = [
     { night: 1, safe: 1, wrecked: 2, unseen: 10, lost: 0, logged: 0, cumulativeWrecks: 2, relieved: false },
   ];
+  night2NearDawn.run.encounters = [
+    { night: 1, attempt: 0, launchSeen: false, launchWrecked: false, distressSeen: false, distressAnswered: false, crateSeen: false, choice: null },
+  ];
   night2NearDawn.ships[0].everSeen = true;
   night2NearDawn.ships[0].status = 'wrecked';
   night2NearDawn.ships[0].wreckedAt = 120;
@@ -1237,7 +1249,7 @@ test('main.js: save/resume lifecycle, 1s checkpoint throttling, mid-keying prese
   assert.equal(summary(reliefBoot.keeper.state).cumulativeWrecks, 2);
   assert.equal(summary(reliefBoot.keeper.state).relieved, false);
 
-  // 5. Booting from a saved Night 5 dawn state shows Five nights at the light and New Run resets to Night 1.
+  // 5. Booting from a saved Night 5 dawn state shows Silence ending and New Run resets to Night 1.
   let night5Dawn = createState(108, { night: 5 });
   night5Dawn.run.mornings = [
     { night: 1, safe: 5, wrecked: 0, unseen: 2, lost: 0, logged: 0, cumulativeWrecks: 0, relieved: false },
@@ -1245,6 +1257,16 @@ test('main.js: save/resume lifecycle, 1s checkpoint throttling, mid-keying prese
     { night: 3, safe: 5, wrecked: 1, unseen: 2, lost: 0, logged: 0, cumulativeWrecks: 1, relieved: false },
     { night: 4, safe: 5, wrecked: 0, unseen: 2, lost: 0, logged: 0, cumulativeWrecks: 1, relieved: false },
   ];
+  night5Dawn.run.encounters = [1, 2, 3, 4].map((night) => ({
+    night,
+    attempt: 0,
+    launchSeen: false,
+    launchWrecked: false,
+    distressSeen: false,
+    distressAnswered: false,
+    crateSeen: false,
+    choice: null,
+  }));
   night5Dawn = installSpecialty(night5Dawn, specialtyApproach({
     id: 'lb-dawn',
     type: 'lifeboat',
@@ -1274,9 +1296,12 @@ test('main.js: save/resume lifecycle, 1s checkpoint throttling, mid-keying prese
   night5Boot.storageConfig.setItemError = new Error('Record write blocked');
   night5Boot.elements.get('resume-saved').click();
   assert.equal(night5Boot.keeper.mode, 'dawn');
-  assert.equal(night5Boot.elements.get('dawn-title').textContent, 'Five nights at the light.');
+  assert.equal(night5Boot.elements.get('dawn-title').textContent, 'Silence');
   assert.match(night5Boot.elements.get('summary').textContent, /1 lost in distress\./);
-  assert.match(night5Boot.elements.get('record-status').textContent, /Your five watches are complete\./);
+  assert.match(
+    night5Boot.elements.get('record-status').textContent,
+    /At relief, you close the station log\. There is no complete account to hand over\./,
+  );
   assert.match(night5Boot.elements.get('record-status').textContent, /This browser could not keep the morning record\./);
   assert.equal(night5Boot.elements.get('next-night').hidden, true);
   assert.equal(night5Boot.elements.get('new-run').hidden, false);
