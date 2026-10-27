@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createState, step, summary, isLit, bearingTo, perception, planSpawns, validateSchedule,
+  createState, step, summary, isLit, bearingTo, perception, planSpawns, planMystery, validateSchedule,
   specialtyApproach, installSpecialty, fogReach,
   NIGHT_SECONDS, SMUGGLER_FLEE_SECONDS, SMUGGLER_LIT_THROTTLE, LIFEBOAT_LOST_SECONDS,
   LIFEBOAT_DRIFT_THROTTLE, COASTER_ASK_SECONDS,
@@ -455,7 +455,8 @@ test('installSpecialty is pure and leaves the seeded schedule and its budgets un
   const reach = fogReach(0.16);
   for (const seed of [0, 1, 7, 108, 4242, 0xffffffff]) {
     const state = createState(seed);
-    assert.deepEqual(state.schedule.slice(1), planSpawns(seed));
+    assert.deepEqual(state.schedule, planMystery(seed));
+    assert.deepEqual(createState(seed, { mystery: false }).schedule.slice(1), planSpawns(seed));
     const traffic = state.schedule.filter((entry) => entry.threatening !== false);
     assert.equal(validateSchedule(traffic, { night: 1, fogReach: reach, phase0: 285 }).ok, true, `seed ${seed}`);
     const prior = structuredClone(state);

@@ -10,7 +10,7 @@ const reefsFor = (hazards, margin = 0) => hazards.map((rock) => ({ ...rock, y: -
 const reach = 464.8;
 const close = (actual, expected, tolerance = 1e-7) => assert.ok(Math.abs(actual - expected) < tolerance, `${actual} != ${expected}`);
 let samples;
-const watches = () => samples ??= seeds.map((seed) => createState(seed));
+const watches = () => samples ??= seeds.map((seed) => createState(seed, { mystery: false }));
 const overlap = (a, b) => a.spawnTime <= b.exitTime && b.spawnTime <= a.exitTime;
 const gap = (a, b) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
 function vessel(entry) {
@@ -137,7 +137,7 @@ test('planning and input replay are deterministic, isolated from caller mutation
 
 test('ships first appear underway at their scheduled tick, never earlier, and are not duplicated', () => {
   for (const seed of seeds.slice(0, 1)) {
-    let state = createState(seed);
+    let state = createState(seed, { mystery: false });
     assert.deepEqual(state.ships.map((ship) => ship.id), ['trawler']);
     assert.deepEqual(state.schedule.slice(1), planSpawns(seed));
     for (const entry of state.schedule.slice(1)) {
@@ -164,7 +164,7 @@ test('ships first appear underway at their scheduled tick, never earlier, and ar
 });
 
 test('long frame hitches include every arrival and match fine-step poses without retroactive travel', () => {
-  const initial = createState(3668339987), prior = structuredClone(initial);
+  const initial = createState(3668339987, { mystery: false }), prior = structuredClone(initial);
   const hitch = step(initial, {}, NIGHT_SECONDS);
   let fine = initial;
   for (let second = 0; second < NIGHT_SECONDS; second++) fine = step(fine, {}, 1);

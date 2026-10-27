@@ -116,14 +116,14 @@ test('unwarned watch wrecks, continues to dawn and persists its morning record',
   expect((await snapshot(page)).trawler.status).toBe('wrecked');
   await expect(page.locator('#dawn-panel')).toBeHidden();
   await advance(page, 420);
-  await expect(page.locator('#summary')).toHaveText('5 ships passed safely. 2 ships wrecked. 6 arrivals unseen. 0 logged. 2 wrecks across the run.');
+  await expect(page.locator('#summary')).toHaveText('6 ships passed safely. 1 ship wrecked. 6 arrivals unseen. Entries are kept in the station log. 1 wreck across the run.');
   expect((await snapshot(page)).time).toBe(540);
   const record = await page.evaluate(() => JSON.parse(localStorage.getItem('keeper.record.v1')));
   expect(record).toEqual({
-    version: 3, seed: 108, night: 1, safe: 5, wrecked: 2, unseen: 6, lost: 0, logged: 0, cumulativeWrecks: 2, relieved: false,
+    version: 3, seed: 108, night: 1, safe: 6, wrecked: 1, unseen: 6, lost: 0, logged: 0, cumulativeWrecks: 1, relieved: false,
   });
   await page.reload();
-  await expect(page.locator('#previous-record')).toHaveText('Last morning · night 1: 5 safe · 2 wrecked · 2 wrecks this run');
+  await expect(page.locator('#previous-record')).toHaveText('Last morning · night 1: 6 safe · 1 wrecked · 1 wrecks this run');
   await page.getByRole('button', { name: 'Start a new run' }).click();
   expect((await snapshot(page)).time).toBe(0);
 });
@@ -137,9 +137,9 @@ test('spot, hold and horn keeps the trawler clear; dawn avoids premature safe cr
   expect((await snapshot(page)).trawler.warnedAt).not.toBeNull();
   await page.keyboard.up('h'); await page.keyboard.up('Space');
   await advance(page, 540);
-  await expect(page.locator('#summary')).toHaveText('4 ships passed safely. 1 ship wrecked. 7 arrivals unseen. 0 logged. 1 wreck across the run.');
+  await expect(page.locator('#summary')).toHaveText('5 ships passed safely. 0 ships wrecked. 7 arrivals unseen. Entries are kept in the station log. 0 wrecks across the run.');
   const record = await page.evaluate(() => JSON.parse(localStorage.getItem('keeper.record.v1')));
-  expect(record.safe).toBe(4);
+  expect(record.safe).toBe(5);
   expect((await snapshot(page)).trawler.status).toBe('underway');
   expect((await snapshot(page)).trawler.wreckedAt).toBeNull();
   await page.getByRole('button', { name: 'Restart this night' }).click();
@@ -153,7 +153,7 @@ test('an off-beam broadcast keeps the trawler clear; warning just before impact 
   await page.keyboard.down('h'); await advance(page, 0.1); await page.keyboard.up('h');
   expect((await snapshot(page)).trawler.warnedAt).not.toBeNull();
   await advance(page, 540);
-  await expect(page.locator('#summary')).toHaveText('5 ships passed safely. 1 ship wrecked. 6 arrivals unseen. 0 logged. 1 wreck across the run.');
+  await expect(page.locator('#summary')).toHaveText('6 ships passed safely. 0 ships wrecked. 6 arrivals unseen. Entries are kept in the station log. 0 wrecks across the run.');
   await page.getByRole('button', { name: 'Restart this night' }).click();
   // Compute the collision clock from the physical approach, never a stale magic time.
   const collisionTime = step(createState(108), {}, 180).trawler.wreckedAt;
@@ -224,7 +224,7 @@ test('invalid schedules visibly refuse to start at load and on the start-time re
     const response = await route.fetch();
     // First construction loads valid content; the next construction imitates a bad restart/load.
     const body = 'let constructions = 0;\n' + (await response.text()).replace('const spawnRange = spawnRangeFor(approach);',
-      'const spawnRange = ++constructions === 1 ? spawnRangeFor(approach) : approach.pnrRange;');
+      'const spawnRange = ++constructions <= 4 ? spawnRangeFor(approach) : approach.pnrRange;');
     await route.fulfill({ response, body });
   });
   await page.reload();
@@ -269,7 +269,7 @@ test('corrupted or blocked storage never stops a watch or its summary', async ({
     Storage.prototype.setItem = () => { throw new DOMException('Storage blocked', 'SecurityError'); };
   });
   await advance(page, 540);
-  await expect(page.locator('#summary')).toContainText('2 ships wrecked');
+  await expect(page.locator('#summary')).toContainText('1 ship wrecked');
   await expect(page.locator('#record-status')).toContainText('could not keep');
 });
 
@@ -519,28 +519,37 @@ test('multi-night progression, mid-watch save/resume, KeyL log coexistence, and 
   expect(afterResume.beam).toBeCloseTo(beforeReload.beam, 8);
   expect(afterResume.trawler.status).toBe('wrecked');
 
-  // Finish Night 1 (2 wrecks on seed 108) -> not yet relieved; advance to Night 2.
+  // Finish Night 1 (1 wreck on seed 108) -> not yet relieved; advance to Night 2.
   await advance(page, 540 - afterResume.time);
   await expect(page.locator('#dawn-title')).toHaveText('The watch is over.');
-  await expect(page.locator('#summary')).toContainText('2 wrecks across the run.');
+  await expect(page.locator('#summary')).toContainText('1 wreck across the run.');
   await page.getByRole('button', { name: 'Take night 2 →' }).click();
   await expect(page.locator('#night-label')).toHaveText('Night 02 / The watch');
   expect((await snapshot(page)).nightParams.night).toBe(2);
   expect((await snapshot(page)).run.mornings).toHaveLength(1);
 
-  // Unwarned Night 2 accrues the 3rd cumulative wreck -> Relieved of duty at dawn, blocking Night 3.
+  // Unwarned Night 2 accrues the 2nd cumulative wreck -> advance to Night 3.
+  await advance(page, 540);
+  await expect(page.locator('#dawn-title')).toHaveText('The watch is over.');
+  await expect(page.locator('#summary')).toContainText('2 wrecks across the run.');
+  await page.getByRole('button', { name: 'Take night 3 →' }).click();
+  await expect(page.locator('#night-label')).toHaveText('Night 03 / The watch');
+  expect((await snapshot(page)).nightParams.night).toBe(3);
+  expect((await snapshot(page)).run.mornings).toHaveLength(2);
+
+  // Unwarned Night 3 accrues the 3rd cumulative wreck -> Relieved of duty at dawn, blocking Night 4.
   await advance(page, 540);
   await expect(page.locator('#dawn-title')).toHaveText('Relieved of duty');
   await expect(page.locator('#next-night')).toBeHidden();
   await expect(page.locator('#record-status')).toContainText('The Board has relieved you after three observed wrecks.');
 
-  // Retry Night 2 -> resets Night 2 to 0s while preserving the 2 wrecks from Night 1 and the Keeper's Log entry.
+  // Retry Night 3 -> resets Night 3 to 0s while preserving the 2 wrecks from Nights 1–2 and the Keeper's Log entry.
   await page.getByRole('button', { name: 'Restart this night →' }).click();
   const retried = await snapshot(page);
-  expect(retried.nightParams.night).toBe(2);
+  expect(retried.nightParams.night).toBe(3);
   expect(retried.time).toBe(0);
-  expect(retried.run.mornings).toHaveLength(1);
-  expect(retried.run.mornings[0].wrecked).toBe(2);
+  expect(retried.run.mornings).toHaveLength(2);
+  expect(retried.run.mornings[1].cumulativeWrecks).toBe(2);
   await page.keyboard.press('l');
   await expect(page.locator('#log-entries li')).toHaveCount(1);
 });

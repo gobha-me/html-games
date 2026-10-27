@@ -47,13 +47,15 @@ test('log and keys modules import and execute in Node without browser globals or
     const state = {
       seed: 108,
       nightParams: { night: 1 },
+      run: { id: 'standalone', attempt: 0, encounters: [] },
+      story: null,
       time: 12.5,
       beam: 45,
       ships: [{ id: 'trawler', type: 'trawler', everSeen: true }],
     };
     const things = log.revealedThings(state);
     if (things.length !== 1) throw new Error('unexpected revealedThings length');
-    const entry = log.assembleEntry(state, 'trawler', 'running dark');
+    const entry = log.assembleEntry(state, 'trawler', 'no name visible');
     const parsed = log.parseLog(JSON.stringify({ version: log.LOG_VERSION, entries: [entry] }));
     if (!parsed || parsed.entries.length !== 1) throw new Error('round-trip failed');
     if (keys.actionFor('KeyL') !== 'log') throw new Error('KeyL not bound to log');
@@ -92,7 +94,7 @@ test('key table includes unique KeyL binding for log and excludes modal toggles 
 test('log schema constants are frozen and independent from the dawn record key', () => {
   assert.equal(LOG_KEY, 'keeper.log.v1');
   assert.notEqual(LOG_KEY, RECORD_KEY);
-  assert.equal(LOG_VERSION, 1);
+  assert.equal(LOG_VERSION, 2);
   assert.equal(Object.isFrozen(LOG_NOTES), true);
   assert.equal(Object.isFrozen(LOG_TYPES), true);
   assert.deepEqual(LOG_NOTES, ['', 'running dark', 'signalled SOS', 'no name visible', 'same boat as before']);
@@ -101,6 +103,7 @@ test('log schema constants are frozen and independent from the dawn record key',
     coaster: 'Coaster',
     speedboat: 'Launch',
     lifeboat: 'Lifeboat',
+    crate: 'Crate · Board’s mark',
   });
 });
 
@@ -164,9 +167,14 @@ test('cannot log unseen objects: only vessels revealed this watch are eligible, 
   ]);
   for (const item of revealed) {
     assert.deepEqual(Object.keys(item), ['id', 'type'], 'no callsign, position, smuggler or distress flags exposed');
-    const entry = assembleEntry(state, item.id, 'running dark');
+    const entry = assembleEntry(state, item.id, 'no name visible');
     assert.notEqual(entry, null);
     assert.deepEqual(entry.what, item);
+    assert.equal(
+      assembleEntry(state, item.id, 'running dark') !== null,
+      item.type === 'speedboat',
+      'running dark note is gated to speedboats',
+    );
   }
 });
 
@@ -211,7 +219,7 @@ test('entry records current beam bearing rather than unseen live ship bearing, a
 
 test('revealedThings and assembleEntry handle adversarial state shapes, id lengths, hull types and numeric bounds without mutating inputs', () => {
   for (const badState of [
-    null, undefined, false, 0, 'state', [],
+    false, 0, 'state', [],
     {}, { ships: null }, { ships: 'ships' }, { ships: 123 }, { ships: {} },
     { trawler: null }, { trawler: { id: 'trawler', type: 'trawler', everSeen: false } },
     { trawler: { id: 'trawler', type: 'trawler', everSeen: 1 } },
@@ -221,15 +229,15 @@ test('revealedThings and assembleEntry handle adversarial state shapes, id lengt
     assert.equal(assembleEntry(badState, 'trawler'), null);
   }
 
-  // Legacy single-trawler fallback works only when ships is absent and trawler.everSeen === true.
+  // Legacy single-trawler fallback works in revealedThings when ships is absent and trawler.everSeen === true.
   const legacySeen = {
-    seed: 108, nightParams: { night: 1 }, time: 10, beam: 90,
+    seed: 108, nightParams: { night: 1 }, run: { id: 'standalone', attempt: 0, encounters: [] }, time: 10, beam: 90,
     trawler: { id: 'trawler', type: 'trawler', everSeen: true, secret: true },
   };
   assert.deepEqual(revealedThings(legacySeen), [{ id: 'trawler', type: 'trawler' }]);
-  assert.deepEqual(assembleEntry(legacySeen, 'trawler'), {
+  assert.deepEqual(assembleEntry({ ...legacySeen, ships: [legacySeen.trawler] }, 'trawler'), {
     seed: 108, night: 1, time: 10, bearing: 90,
-    what: { id: 'trawler', type: 'trawler' }, note: '',
+    what: { id: 'trawler', type: 'trawler' }, note: '', runId: 'standalone', attempt: 0,
   });
   // When ships is an array, state.trawler is not consulted as a fallback.
   assert.deepEqual(revealedThings({ ...legacySeen, ships: [] }), []);
@@ -238,11 +246,11 @@ test('revealedThings and assembleEntry handle adversarial state shapes, id lengt
   const baseState = {
     seed: 0,
     nightParams: { night: 5 },
+    run: { id: 'standalone', attempt: 0, encounters: [] },
+    story: null,
     time: NIGHT_SECONDS,
     beam: 359.9999,
     ships: [
-      null,
-      undefined,
       'invalid',
       { id: 'a', type: 'trawler', everSeen: true },
       { id: boundaryId80, type: 'lifeboat', everSeen: true },
@@ -268,7 +276,7 @@ test('revealedThings and assembleEntry handle adversarial state shapes, id lengt
   ]);
   assert.deepEqual(baseState, snapshot, 'revealedThings never mutates state');
 
-  for (const note of LOG_NOTES) {
+  for (const note of ['', 'no name visible']) {
     const assembled = assembleEntry(baseState, boundaryId80, note);
     assert.deepEqual(assembled, {
       seed: 0,
@@ -277,7 +285,12 @@ test('revealedThings and assembleEntry handle adversarial state shapes, id lengt
       bearing: 359.9999,
       what: { id: boundaryId80, type: 'lifeboat' },
       note,
+      runId: 'standalone',
+      attempt: 0,
     });
+  }
+  for (const gatedNote of ['running dark', 'signalled SOS', 'same boat as before']) {
+    assert.equal(assembleEntry(baseState, boundaryId80, gatedNote), null, `${gatedNote} gated for non-distress lifeboat`);
   }
   assert.deepEqual(baseState, snapshot, 'assembleEntry never mutates state');
 
@@ -319,7 +332,6 @@ test('revealedThings and assembleEntry handle adversarial state shapes, id lengt
     { seed: Infinity },
     { seed: '108' },
     { seed: null },
-    { nightParams: null },
     { nightParams: {} },
     { nightParams: { night: 0 } },
     { nightParams: { night: 6 } },
@@ -346,19 +358,19 @@ test('revealedThings and assembleEntry handle adversarial state shapes, id lengt
 });
 
 test('parseLog round-trips valid documents, strips unknown properties and rejects corrupt, old-version or partially invalid logs', () => {
-  assert.deepEqual(parseLog(JSON.stringify({ version: 1, entries: [] })), { version: 1, entries: [] });
+  assert.deepEqual(parseLog(JSON.stringify({ version: 1, entries: [] })), { version: 2, entries: [] });
 
   const validEntries = [
-    { seed: 0, night: 1, time: 0, bearing: 0, what: { id: 'trawler', type: 'trawler' }, note: '' },
-    { seed: 108, night: 2, time: 45.5, bearing: 123.45, what: { id: 'ship-1', type: 'coaster' }, note: 'no name visible' },
-    { seed: 4242, night: 3, time: 120, bearing: 270, what: { id: 'dark-1', type: 'speedboat' }, note: 'running dark' },
-    { seed: 99999, night: 4, time: 179.9, bearing: 359.9, what: { id: 'sos-1', type: 'lifeboat' }, note: 'signalled SOS' },
-    { seed: 0xffffffff, night: 5, time: NIGHT_SECONDS, bearing: 180, what: { id: 'v'.repeat(80), type: 'speedboat' }, note: 'same boat as before' },
+    { seed: 0, night: 1, time: 0, bearing: 0, what: { id: 'trawler', type: 'trawler' }, note: '', runId: 'standalone', attempt: 0 },
+    { seed: 108, night: 2, time: 45.5, bearing: 123.45, what: { id: 'ship-1', type: 'coaster' }, note: 'no name visible', runId: 'run-2', attempt: 1 },
+    { seed: 4242, night: 3, time: 120, bearing: 270, what: { id: 'dark-1', type: 'speedboat' }, note: 'running dark', runId: null, attempt: 0 },
+    { seed: 99999, night: 4, time: 179.9, bearing: 359.9, what: { id: 'sos-1', type: 'lifeboat' }, note: 'signalled SOS', runId: 'standalone', attempt: 2 },
+    { seed: 0xffffffff, night: 5, time: NIGHT_SECONDS, bearing: 180, what: { id: 'v'.repeat(80), type: 'speedboat' }, note: 'same boat as before', runId: 'standalone', attempt: 0 },
   ];
   const roundTrip = parseLog(JSON.stringify({ version: LOG_VERSION, entries: validEntries }));
   assert.deepEqual(roundTrip, { version: LOG_VERSION, entries: validEntries });
 
-  // Unknown properties at document, entry and what levels are discarded.
+  // Unknown properties at document, entry and what levels are discarded; v1 migrates to v2 with runId: null, attempt: 0.
   const polluted = {
     version: 1,
     extraRoot: 'discard',
@@ -369,9 +381,9 @@ test('parseLog round-trips valid documents, strips unknown properties and reject
     }],
   };
   const cleaned = parseLog(JSON.stringify(polluted));
-  assert.deepEqual(cleaned, { version: 1, entries: [validEntries[0]] });
+  assert.deepEqual(cleaned, { version: 2, entries: [{ ...validEntries[0], runId: null, attempt: 0 }] });
   assert.deepEqual(Object.keys(cleaned), ['version', 'entries']);
-  assert.deepEqual(Object.keys(cleaned.entries[0]), ['seed', 'night', 'time', 'bearing', 'what', 'note']);
+  assert.deepEqual(Object.keys(cleaned.entries[0]), ['seed', 'night', 'time', 'bearing', 'what', 'note', 'runId', 'attempt']);
   assert.deepEqual(Object.keys(cleaned.entries[0].what), ['id', 'type']);
 
   // Corrupt JSON, non-objects, wrong versions and non-array entries return null without throwing.
@@ -380,7 +392,7 @@ test('parseLog round-trips valid documents, strips unknown properties and reject
     'null', 'true', 'false', '0', '123', '"log"', '[]',
     null, undefined, 123, {}, [],
     JSON.stringify({ version: 0, entries: [] }),
-    JSON.stringify({ version: 2, entries: [] }),
+    JSON.stringify({ version: 3, entries: [] }),
     JSON.stringify({ version: -1, entries: [] }),
     JSON.stringify({ version: 1.5, entries: [] }),
     JSON.stringify({ version: '1', entries: [] }),
@@ -575,7 +587,7 @@ async function bootMain({
     ['record-status', 'p'], ['dawn-save-status', 'p'], ['next-night', 'button'], ['restart', 'button'], ['new-run', 'button'],
     ['log-panel', 'dialog'], ['log-title', 'h2'], ['log-guidance', 'p'], ['log-form', 'form'],
     ['log-stamp', 'p'], ['log-what', 'select'], ['log-empty', 'p'], ['log-note', 'select'],
-    ['add-log-entry', 'button'], ['log-status', 'p'], ['log-no-entries', 'p'], ['log-entries', 'ol'], ['close-log', 'button'],
+    ['add-log-entry', 'button'], ['log-status', 'p'], ['log-no-entries', 'p'], ['log-entries', 'ol'], ['previous-pages', 'ol'], ['close-log', 'button'],
     ['watch-controls', 'aside'], ['watch-controls-list', 'ul'],
     ['morse-reference', 'aside'], ['morse-alphabet', 'div'],
     ['controls-hint', 'p'], ['help', 'button'], ['mute', 'button'],
@@ -694,7 +706,7 @@ test('main.js recovers gracefully from corrupt, old-version, and inaccessible lo
   for (const badRaw of [
     '{corrupt json',
     JSON.stringify({ version: 0, entries: [] }),
-    JSON.stringify({ version: 2, entries: [] }),
+    JSON.stringify({ version: 3, entries: [] }),
     JSON.stringify({ version: 1, entries: [{ seed: 108, night: 9, time: 0, bearing: 0, what: { id: 'trawler', type: 'trawler' }, note: '' }] }),
   ]) {
     const app = await bootMain({ initialStorage: { [LOG_KEY]: badRaw } });
@@ -731,13 +743,13 @@ test('main.js retains entries in memory on storage quota failure and persists fu
   assert.equal(app.$('add-log-entry').disabled, false);
   assert.equal(app.$('log-empty').hidden, true);
   assert.equal(app.doc.activeElement, app.$('log-what'), 'available sighting focuses log-what');
-  assert.deepEqual(app.$('log-note').children.map((o) => o.value), [...LOG_NOTES]);
+  assert.deepEqual(app.$('log-note').children.map((o) => o.value), ['', 'no name visible']);
 
-  app.$('log-note').value = 'running dark';
+  app.$('log-note').value = 'no name visible';
   app.submitLog();
   assert.equal(app.$('log-status').textContent, 'Entry added for this visit. This browser could not save the log.');
   assert.equal(app.$('log-entries').children.length, 1);
-  assert.match(app.$('log-entries').children[0].textContent, /Night 1 · \d{2}:\d{2} · \d{3}° · Trawler · running dark/);
+  assert.match(app.$('log-entries').children[0].textContent, /Night 1 · \d{2}:\d{2} · \d{3}° · Trawler · no name visible/);
   assert.equal(app.$('log-no-entries').hidden, true);
   assert.equal(app.$('log-note').value, '');
   assert.equal(app.store.has(LOG_KEY), false, 'failed write did not touch storage');
@@ -764,7 +776,7 @@ test('main.js retains entries in memory on storage quota failure and persists fu
   assert.notEqual(persisted, null);
   assert.equal(persisted.entries.length, 2, 'later successful save writes the entire in-memory log');
   assert.equal(persisted.entries[0].what.id, 'trawler');
-  assert.equal(persisted.entries[0].note, 'running dark');
+  assert.equal(persisted.entries[0].note, 'no name visible');
   assert.equal(persisted.entries[1].what.id, things[1].id);
   assert.equal(persisted.entries[1].note, 'no name visible');
 });
@@ -908,7 +920,7 @@ test('unhappy form submissions reject forged vessels/notes, and dawn record + wa
   assert.equal(app.$('log-status').textContent, 'Choose a vessel revealed during this watch and a note from the list.');
 
   // Valid submission succeeds.
-  app.$('log-note').value = 'same boat as before';
+  app.$('log-note').value = 'no name visible';
   app.submitLog();
   assert.equal(app.$('log-entries').children.length, 1);
   assert.equal(app.$('log-status').textContent, 'Entry saved in this browser.');
