@@ -2,7 +2,7 @@
 export const base = {
   testRunner: 'tap',
   plugins: ['@stryker-mutator/tap-runner'],
-  coverageAnalysis: 'off',
+  coverageAnalysis: 'perTest',
   ignorePatterns: [
     'e2e', 'playwright-report', 'test-results', 'performance-results',
     'reports', '.stryker-tmp', 'node_modules',

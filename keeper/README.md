@@ -141,3 +141,79 @@ unseen arrivals separately. Rejected spawn slots no longer end traffic.
 - `js/record.js` — defensive versioned morning-record parser.
 - `js/log.js` — pure observation choices, entry assembly and versioned log parser.
 - `tests/`, `e2e/` — adversarial Node tests and Playwright browser tests.
+
+## Mutation gate
+
+The mutate scope remains `keeper/js/**/*.js`, using the existing
+`^js\/.+\.js$` regex after stripping `keeper/` (including nested directories).
+The PR workflow, `.github/workflows/keeper-mutation.yml`, runs on pull requests
+to main with workflow-level `paths: ['keeper/js/**']`. Out-of-scope PRs skip
+that workflow. Inside a running workflow, zero targets **fail**; they never
+produce a successful skip. The planner fetches the base branch, explicitly
+computes `git merge-base origin/<base> HEAD`, then diffs that merge base against
+HEAD with `--diff-filter=ACMR`. Fetch, merge-base and diff failures are fatal.
+Deleted files are excluded from the mutate list; a deletion-only run fails
+closed on zero targets.
+
+`perTest` is a **speed change**, selecting tests by the tap runner's per-file
+coverage. It does not loosen the gate: scope and minimum stay unchanged at
+90%, with `high = low = break = 90`, `timeoutMS = 60000`, `timeoutFactor = 2`,
+and the other base settings unchanged. Score remains
+`100 * (Killed + TimedOut) / (Killed + TimedOut + Survived + NoCoverage)`.
+`NoCoverage` counts against the score. A missing, unparseable or zero-scored
+report fails closed.
+
+Each mutated file gets one shard. Both workflows initially allow 120 minutes
+per shard, below GitHub's 360-minute ceiling: perTest and file-level splitting
+remove the original whole-scope/whole-suite bottleneck, while allowing the
+unchanged 30-minute dry run plus substantial mutation time. This is a starting
+budget, **not a measured runtime claim**. Up to 12 shards run in parallel,
+which fits all nine current files in one wave. The always-running aggregate
+requires successful plan/shard jobs and every expected JSON report. Missing,
+unexpected, duplicate or empty shards fail; mutant identities use file,
+mutator name, start/end location and replacement, never the run-local id.
+The score is pooled across all shards (never an average of shard scores).
+Stryker's unchanged thresholds also apply within each shard.
+
+The main-only baseline workflow runs the full scope every Wednesday at
+04:17 UTC (`17 4 * * 3`), away from the busy top of the hour, and supports
+`workflow_dispatch`. Its explicit fixed partitions live in
+`scripts/mutation/lib.mjs`; planning fails unless they exactly match all
+tracked in-scope files, so additions cannot escape the baseline. Failure,
+cancellation or missing results triggers an always-running issue job that
+opens or comments on an open issue labelled
+`keeper-mutation-baseline-blocking`, using only the workflow's GITHUB_TOKEN.
+Only that job has `issues: write`. After fixing the cause, run a successful
+full baseline and close the blocking issue manually; success does not
+silently close an unresolved incident.
+
+CI's `keeper-mutation-baseline-gate` runs on **every pull request**, with
+`issues: read` and `actions: read` (plus checkout's `contents: read`). It fails
+if a labelled blocking issue is open, the latest baseline on main is absent,
+its conclusion is anything other than `success`, or its creation time is
+more than eight days old. Eight days allows one day of scheduling slack for
+the weekly cron. Queued/in-progress and cancelled latest runs also block;
+an earlier success never masks them. API failures fail closed.
+
+**Owner setup:** these jobs block merging only after branch protection is
+configured. The PR aggregate check is named `keeper-mutation-aggregate`.
+GitHub leaves required checks from an entirely path-filtered workflow
+**pending** on out-of-scope PRs. To handle that correctly, require
+`keeper-mutation-baseline-gate` universally: for PRs matching the mutation
+workflow's path filter, that job also waits for the same head SHA's PR
+workflow and verifies its `keeper-mutation-aggregate` job succeeded. Thus
+the aggregate is required through this bridge for in-scope PRs. Do **not**
+add the path-filtered aggregate as an unconditional required status check;
+that would strand out-of-scope PRs. The bridge fails on failed/cancelled runs,
+missing aggregates, incomplete file lists, or a 135-minute wait expiry. Its
+150-minute job budget accommodates the 120-minute parallel shard budget,
+planning, aggregation and polling. Re-run the CI gate after resolving a
+baseline incident or completing a delayed mutation run.
+
+**Bootstrap:** merge this setup first, run the baseline on **main** via
+`workflow_dispatch`, confirm it is green, then enable the required check.
+Enabling protection before that first successful baseline blocks every PR.
+The gate-only test command is `npm run test:gate`; its tests belong under
+`scripts/test/`, outside Stryker's `tests/*.test.mjs` suite. Pure gate exports
+and their input/return contracts are documented at the top of
+`scripts/mutation/lib.mjs`.

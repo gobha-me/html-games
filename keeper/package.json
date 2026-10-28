@@ -14,6 +14,7 @@
     "test": "node --test tests/*.test.mjs",
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=80 --test-coverage-include='js/sim.js' --test-coverage-include='js/physics.js' --test-coverage-include='js/morse.js' tests/*.test.mjs",
     "test:e2e": "playwright test",
+    "test:gate": "node --test scripts/test/",
     "test:mutation:changed": "node scripts/mutation-changed.mjs"
   },
   "devDependencies": {

@@ -58,6 +58,7 @@ jobs:
 
       - run: npm ci
       - run: npm run lint
+      - run: npm run test:gate
       - run: npm run test:coverage
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
@@ -118,29 +119,21 @@ jobs:
           done < <(find . -name '*.js' -not -path './.git/*' -not -path '*/node_modules/*' -not -path '*/dist/*' -print0)
           echo "Verified syntax of $count JS files across all games."
 
-  # Mutation gate on changed keeper/js files (≥90%). Additive — does not replace keeper/late-edition/validate.
-  keeper-mutation:
+  # Require this check for every PR; it also enforces the scoped PR aggregate.
+  keeper-mutation-baseline-gate:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: keeper
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      issues: read
+      actions: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: keeper/package-lock.json
-
-      - run: npm ci
-      - name: Mutation score on changed keeper/js (≥90%)
+      - name: Check baseline and applicable PR mutation aggregate
         env:
-          MUTATION_MIN: "90"
-          GITHUB_BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
-        run: npm run test:mutation:changed
-
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node keeper/scripts/mutation/cli.mjs baseline-gate
