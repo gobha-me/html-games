@@ -1,7 +1,10 @@
 import { CONE_DEGREES, fogReach, perception, hornRings } from './sim.js';
 const RAD = Math.PI / 180;
+const LOGICAL_SIZE = { width: 1280, height: 720 };
 const ORIGIN = { x: 640, y: 478 };
 const SCALE = 0.86;
+// At maximum fog reach (500 chart units), only the south edge can clip a lit vessel.
+const SOUTH_EDGE = (LOGICAL_SIZE.height - ORIGIN.y) / SCALE;
 export const LAMP = Object.freeze({ x: 0, y: 0 });
 
 export function beamOrigin(beamDegrees) {
@@ -11,10 +14,10 @@ export function beamOrigin(beamDegrees) {
 
 function chartTransform({ width, height }) {
   return {
-    x: ORIGIN.x * width / 1280,
-    y: ORIGIN.y * height / 720,
-    scaleX: SCALE * width / 1280,
-    scaleY: SCALE * height / 720,
+    x: ORIGIN.x * width / LOGICAL_SIZE.width,
+    y: ORIGIN.y * height / LOGICAL_SIZE.height,
+    scaleX: SCALE * width / LOGICAL_SIZE.width,
+    scaleY: SCALE * height / LOGICAL_SIZE.height,
   };
 }
 
@@ -135,6 +138,14 @@ function pixelShape(ctx, points, colour) {
   ctx.closePath(); ctx.fill();
 }
 
+function southEdgeMarker(ctx, pose) {
+  const fraction = (SOUTH_EDGE - LAMP.y) / (pose.y - LAMP.y);
+  const x = LAMP.x + (pose.x - LAMP.x) * fraction;
+  ctx.save(); ctx.translate(x, SOUTH_EDGE);
+  pixelShape(ctx, [[-10, -12], [0, -6], [10, -12], [10, -8], [0, -2], [-10, -8]], '#e2c58c');
+  ctx.restore();
+}
+
 function skerryRock(ctx, state, reduced) {
   pixelShape(ctx, SHORE, '#182427');
   // Four discrete surf phases: repeatable at a given simulation time, no clock/RNG.
@@ -223,8 +234,8 @@ export function createRenderer(canvas) {
   return {
     resize,
     draw(state, reduced = false) {
-      ctx.setTransform(canvas.width / 1280, 0, 0, canvas.height / 720, 0, 0);
-      ctx.fillStyle = '#05070a'; ctx.fillRect(0, 0, 1280, 720);
+      ctx.setTransform(canvas.width / LOGICAL_SIZE.width, 0, 0, canvas.height / LOGICAL_SIZE.height, 0, 0);
+      ctx.fillStyle = '#05070a'; ctx.fillRect(0, 0, LOGICAL_SIZE.width, LOGICAL_SIZE.height);
       const transform = chartTransform(canvas);
       ctx.save(); ctx.setTransform(transform.scaleX, 0, 0, transform.scaleY, transform.x, transform.y);
       chart(ctx, state.hazards); skerryRock(ctx, state, reduced); beamAndFog(ctx, state, reduced);
@@ -238,6 +249,7 @@ export function createRenderer(canvas) {
           disc(ctx, ship.x, ship.y, 7, 'rgba(255,240,201,0.18)');
           disc(ctx, ship.x, ship.y, 3, '#fff0c9');
         }
+        if (view.lit && view.hull.y >= SOUTH_EDGE) southEdgeMarker(ctx, view.hull);
       }
       drawHornRings(ctx, state);
       lighthouse(ctx, state.beam, state.lamp);
