@@ -419,7 +419,11 @@ function sendLamp(state) {
     ship.response = 'turn-away';
   }
   const reply = shipReply({ ...ship, endangered }, message);
-  if (reply !== null) startReply(ship, reply, state.time, state.settings.incomingWpm);
+  if (reply !== null) {
+    // Scripted IDs can contain characters outside the lamp's Morse alphabet.
+    const text = message?.type === 'WHO' ? reply.replace(/[^a-z0-9 ]/gi, '') : reply;
+    startReply(ship, text, state.time, state.settings.incomingWpm);
+  }
 }
 
 function keyLamp(state, input, dt) {

@@ -5,12 +5,15 @@ async function advance(page, seconds) {
   await page.evaluate((dt) => window.__keeper.advance(dt), seconds);
 }
 async function snapshot(page) { return page.evaluate(() => window.__keeper.state); }
-async function openWatch(page) {
+async function startWatch(page) {
   await page.keyboard.up('Space');
   await page.clock.install({ time: new Date('2026-01-01T18:00:00Z') });
   await page.clock.pauseAt(new Date('2026-01-01T18:00:01Z'));
   await page.goto('/keeper/?e2e=1&seed=108');
   await page.getByRole('button', { name: 'Take the watch' }).click();
+}
+async function openWatch(page) {
+  await startWatch(page);
   await page.evaluate(() => {
     while (window.__keeper.state.time < 20) {
       const s = window.__keeper.state;
@@ -34,8 +37,8 @@ async function keyMessage(page, text, finish = true) {
   await advance(page, finish ? 1.05 : 0.001);
 }
 // Inspect real canvas draw calls; no simulation or renderer mutation.
-async function signalDrawn(page, seconds) {
-  return page.evaluate((dt) => {
+async function signalDrawn(page, seconds, shipId = 'trawler') {
+  return page.evaluate(({ dt, id }) => {
     const ctx = document.getElementById('sea').getContext('2d');
     const arc = ctx.arc, flashes = [];
     ctx.arc = function (x, y, radius, ...rest) {
@@ -44,10 +47,10 @@ async function signalDrawn(page, seconds) {
     };
     try {
       window.__keeper.advance(dt);
-      const ship = window.__keeper.state.trawler;
+      const ship = window.__keeper.state.ships.find((candidate) => candidate.id === id);
       return flashes.some((point) => Math.hypot(point.x - ship.x, point.y - ship.y) < 1e-6);
     } finally { ctx.arc = arc; }
-  }, seconds);
+  }, { dt: seconds, id: shipId });
 }
 
 test('K is discoverable in shared hints/help and real keying updates the live decode strip', async ({ page }) => {
@@ -101,6 +104,32 @@ for (const wpm of [8, 5]) {
     await expect(page.locator('#morse-text')).toHaveText('ROCKS');
   });
 }
+
+test('WHO is delivered to a scripted launch with a hyphenated ID and draws its reply', async ({ page }) => {
+  // Install an opt-in encounter while keeping the real app, simulation, and renderer.
+  await page.route('**/keeper/js/sim.js', (route) => route.fulfill({
+    contentType: 'text/javascript',
+    body: `
+      export * from './sim.js?scripted-launch';
+      import { createState as createWatch, installSpecialty, specialtyApproach } from './sim.js?scripted-launch';
+      export function createState(seed) {
+        return installSpecialty(createWatch(seed), specialtyApproach({
+          id: 'launch-1', smuggler: false, bearing: 285, spawnRange: 400,
+        }));
+      }
+    `,
+  }));
+
+  await startWatch(page);
+  await page.keyboard.down('Space');
+  await keyMessage(page, 'WHO');
+  await expect(page.locator('#morse-text')).toHaveText('WHO');
+  await expect(page.locator('#morse-delivery')).toHaveText('Sent · vessel in beam');
+  expect((await snapshot(page)).morse.lastMessage.recipient).toBe('launch-1');
+  expect(await signalDrawn(page, 0, 'launch-1')).toBe(true);
+  expect(await signalDrawn(page, 0.16, 'launch-1')).toBe(false);
+  expect(await signalDrawn(page, 0.15, 'launch-1')).toBe(true);
+});
 
 test('held K is cancelled across pause, help and focus loss, with no phantom dash after resume', async ({ page }) => {
   for (const interruption of ['pause', 'help', 'blur']) {

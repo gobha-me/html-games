@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createState, step, bearingTo, perception, resetLamp } from '../js/sim.js';
+import {
+  createState, step, bearingTo, isLit, perception, resetLamp,
+  installSpecialty, specialtyApproach, validateSchedule,
+} from '../js/sim.js';
 import { keyingFor, encode } from '../js/morse.js';
 import { HULLS, threatensReef } from '../js/physics.js';
 
@@ -19,6 +22,12 @@ function send(state, text, finish = true) {
     elapsed = off;
   }
   return step(state, { hold: true }, finish ? 1.05 : 0.001);
+}
+
+function scriptedWatch(id) {
+  return installSpecialty(createState(108), specialtyApproach({
+    id, smuggler: false, bearing: 285, spawnRange: 400,
+  }));
 }
 
 test('ROCKS warns only the ship lit at completion, reuses avoidance and never costs trust', () => {
@@ -153,6 +162,56 @@ test('WHO replies with a stable alphanumeric callsign and wrecks cannot receive 
   assert.equal(perception(state).signal, false);
   state = send(state, 'K');
   assert.equal(state.morse.lastMessage.recipient, null);
+});
+
+for (const [id, transmitted, wpm] of [
+  ['launch-1', 'SLAUNCH1', 8],
+  ['launch1', 'SLAUNCH1', 8],
+  ['Mk.2 / É_7\t', 'SMK2 7', 5],
+  ['-?!', 'S', 8],
+]) {
+  test(`directed WHO transmits ${transmitted} for scripted ID ${JSON.stringify(id)}`, () => {
+    let state = scriptedWatch(id);
+    assert.equal(validateSchedule(state.schedule, state.nightParams).ok, true);
+    state.settings.incomingWpm = wpm;
+
+    state = send(state, 'WHO', false);
+    const launch = state.ships.find((ship) => ship.id === id);
+    assert.equal(isLit(state, launch), true);
+    assert.equal(isLit(state, state.trawler), false);
+    assert.equal(state.morse.text, 'WHO');
+    assert.equal(state.morse.lastMessage, null);
+    assert.equal(launch.reply, null);
+
+    const sent = step(state, { hold: true }, 1.049);
+    assert.equal(sent.morse.lastMessage.recipient, id);
+    const replyingLaunch = sent.ships.find((ship) => ship.id === id);
+    assert.equal(replyingLaunch.callsign, `S${id}`);
+    assert.deepEqual(replyingLaunch.reply.flashes, keyingFor(transmitted, wpm));
+    assert.equal(sent.trawler.reply, null);
+
+    const later = step(sent, { hold: true }, 1);
+    assert.ok(later.time > sent.time);
+    assert.deepEqual(later.morse.lastMessage, sent.morse.lastMessage);
+  });
+}
+
+test('WHO completed off beam does not send a reply to the scripted launch', () => {
+  const state = send(scriptedWatch('launch-1'), 'WHO', false);
+  assert.equal(isLit(state, state.ships[1]), true);
+  state.beam = (state.beam + 90) % 360;
+
+  const sent = step(state, { hold: true }, 1.049);
+  assert.equal(sent.morse.lastMessage.text, 'WHO');
+  assert.equal(sent.morse.lastMessage.recipient, null);
+  assert.ok(sent.ships.every((ship) => ship.reply === null));
+});
+
+test('an unknown command still elicits a question mark from the scripted launch', () => {
+  const state = send(scriptedWatch('launch-1'), 'Q');
+  assert.equal(state.morse.lastMessage.text, 'Q');
+  assert.equal(state.morse.lastMessage.recipient, 'launch-1');
+  assert.deepEqual(state.ships.find((ship) => ship.id === 'launch-1').reply.flashes, keyingFor('?'));
 });
 
 test('known unfinished commands survive the seven-unit word gap and dispatch the whole vocabulary', () => {
