@@ -32,9 +32,9 @@ async function openWatch(page) {
   await page.getByRole('button', { name: 'Take the watch' }).click();
 }
 
-async function capture(page, position, { present = true, beamOffset = 0 } = {}) {
-  const observation = await page.evaluate(async ({ position, present, beamOffset, fog }) => {
-    const { bearingTo, createState, fogReach, installSpecialty, perception, specialtyApproach, wrapBearing }
+async function capture(page, position, { present = true, beamOffset = 0, previouslyLit = false } = {}) {
+  const observation = await page.evaluate(async ({ position, present, beamOffset, previouslyLit, fog }) => {
+    const { bearingTo, createState, fogReach, installSpecialty, perception, specialtyApproach, step, wrapBearing }
       = await import('/keeper/js/sim.js');
     const { LAMP, toScreen } = await import('/keeper/js/renderer.js');
     const bearing = bearingTo(position);
@@ -45,7 +45,15 @@ async function capture(page, position, { present = true, beamOffset = 0 } = {}) 
     const state = present ? installSpecialty(empty, specialtyApproach({
       id: 'viewport-dark-launch', type: 'speedboat', bearing, spawnRange: range, spawnTime: empty.time,
     })) : empty;
-    if (present) Object.assign(state.ships[0], position, { everSeen: true });
+    if (present) {
+      const [ship] = state.ships;
+      Object.assign(ship, position, { everSeen: true });
+      if (previouslyLit) {
+        // Keep the real simulation's last sighting while holding the render frame fixed.
+        const [seen] = step({ ...state, beam: bearing }, { hold: true }, 0.01).ships;
+        Object.assign(ship, { afterimage: seen.afterimage, lastSeen: seen.lastSeen });
+      }
+    }
     window.__viewportFrame = state;
     try {
       window.__keeper.advance(0);
@@ -56,16 +64,17 @@ async function capture(page, position, { present = true, beamOffset = 0 } = {}) 
     const drawn = window.__keeper.state;
     const canvas = document.getElementById('sea');
     const ship = drawn.ships[0];
+    const view = ship ? perception(drawn, ship) : null;
     return {
       dimensions: { width: canvas.width, height: canvas.height },
       beam: drawn.beam,
       fogReach: fogReach(drawn.fog),
       range,
-      view: ship ? perception(drawn, ship) : null,
+      view,
       lamp: toScreen(LAMP, canvas),
-      hull: toScreen(position, canvas),
+      hull: toScreen(view?.hull ?? position, canvas),
     };
-  }, { position, present, beamOffset, fog: FOG });
+  }, { position, present, beamOffset, previouslyLit, fog: FOG });
   expect(observation.dimensions).toEqual(page.viewportSize());
   expect(observation.view === null).toBe(!present);
   return { ...observation, image: await page.screenshot() };
@@ -179,4 +188,41 @@ test('keeps a dark launch just beyond fog reach hidden even when the beam points
   expect(launch.range - launch.fogReach).toBeLessThan(2);
   expectDarkLaunch(launch, position, false);
   expect((await changedPixels(page, empty, launch)).total, 'there must be no cue beyond fog reach').toBe(0);
+});
+
+test.describe('1280×720 southern clipping boundary', () => {
+  test.use({ viewport: VIEWPORTS[0] });
+
+  test('#140: shows a lit launch as it moves past the last visible hull pixels', async ({ page }) => {
+    await openWatch(page);
+    // In the original chart, the near hull crosses the edge and the far hull clears it.
+    const near = { x: 0, y: 275 };
+    const far = { x: 0, y: 304 };
+    const empty = await capture(page, near, { present: false });
+    const nearLaunch = await capture(page, near);
+    const farLaunch = await capture(page, far);
+
+    expectDarkLaunch(nearLaunch, near, true);
+    expectDarkLaunch(farLaunch, far, true);
+    expect((await changedPixels(page, empty, nearLaunch)).hull, 'hull pixels near the south edge').toBeGreaterThanOrEqual(4);
+    expectVisibleLaunch(await changedPixels(page, empty, farLaunch));
+  });
+
+  test('#140: an off-screen afterimage cannot keep the launch’s edge indicator visible', async ({ page }) => {
+    await openWatch(page);
+    const beamAway = { beamOffset: 90 };
+    const empty = await capture(page, SOUTHERN_LAUNCH, { ...beamAway, present: false });
+    const launch = await capture(page, SOUTHERN_LAUNCH, { ...beamAway, previouslyLit: true });
+
+    expect(launch.view).toMatchObject({
+      lit: false,
+      hull: { x: expect.any(Number), y: expect.any(Number) },
+      runningLights: false,
+      signal: false,
+    });
+    expect(launch.view.opacity).toBeGreaterThan(0);
+    const pixels = await changedPixels(page, empty, launch);
+    // A fitted chart can show the normal afterimage at its remembered hull position.
+    expect(pixels.total - pixels.hull, 'the remembered launch must add no cue beyond its hull').toBe(0);
+  });
 });
